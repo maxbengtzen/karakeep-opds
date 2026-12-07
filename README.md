@@ -3,8 +3,9 @@
 Serves bookmarks from [Karakeep](https://github.com/karakeep-app/karakeep) as OPDS catalogs, so
 they can be browsed and downloaded as EPUB on an e-reader (KOReader, Xteink/CrossPoint and others).
 
-A Go port of [yazdipour/karakeep-opds](https://github.com/yazdipour/karakeep-opds) (Python), with
-the same configuration and the same feeds, but an image of about 8 MB instead of 174 MB. See
+A Rust port of [yazdipour/karakeep-opds](https://github.com/yazdipour/karakeep-opds) (Python), with
+the same configuration and the same feeds, but an image of about 6 MB instead of 174 MB and a few
+MB of memory. See
 `testdata/README.md` for the few intentional differences.
 
 ## Endpoints
@@ -54,7 +55,7 @@ requires `Authorization: Bearer <DASHBOARD_TOKEN>` and does not exist (404) with
 ```yaml
 services:
   karakeep-opds:
-    image: ghcr.io/maxbengtzen/karakeep-opds:0.3.0
+    image: ghcr.io/maxbengtzen/karakeep-opds:0.4.0
     env_file: .env
     read_only: true
     cap_drop: [ALL]

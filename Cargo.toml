@@ -1,0 +1,44 @@
+[package]
+name = "karakeep-opds"
+# The version is in the file VERSION and is compiled in from there (src/main.rs). This line is not
+# changed on release.
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+# The HTTP server (one handler that routes by itself, like Go's ServeMux did).
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# Fetching the article's images concurrently.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# The HTML5 parser for the article HTML (the same algorithm as golang.org/x/net/html).
+html5ever = "0.40.1"
+# Deflate for the EPUB (the ZIP container itself is written in src/zip.rs).
+miniz_oxide = "0.9.1"
+regex = "1"
+# reqwest: rustls with ring (no C-built aws-lc) and the root certificates embedded, so the scratch
+# image needs no certificate files.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+# SHA-1 (UUID v5) and SHA-256 (the dashboard token); already a dependency of rustls.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# arbitrary_precision keeps numbers as written, like Go's json.Number.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+# The URL type (reqwest's), for the hosts of image URLs.
+url = "2"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util", "rt-multi-thread"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+panic = "abort"
+
+[lints.rust]
+unsafe_code = "forbid"

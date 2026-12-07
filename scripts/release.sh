@@ -31,15 +31,11 @@ esac
 ! git rev-parse -q --verify "refs/tags/v$next" >/dev/null || fail "tag v$next already exists"
 
 scripts/changelog.sh check
-# Go doesn't need to be installed: without it the tests run in the Go image.
-if command -v go >/dev/null; then
-	go vet ./... && go test ./...
-else
-	docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -w /src golang:1.27-alpine \
-		sh -c 'go vet ./... && go test ./...'
-fi
-
+# The tests run with the new version in VERSION, since the version is compiled into the binary.
+# They run in the Dockerfile's test target (fmt, clippy and the tests), with the same Rust as CI.
 printf '%s\n' "$next" >VERSION
+docker build --target test . || { git checkout -q -- VERSION; fail "the tests failed"; }
+
 scripts/changelog.sh release "$next"
 git add VERSION CHANGELOG.md
 git commit -q -m "chore(release): v$next"

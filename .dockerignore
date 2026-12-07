@@ -1,5 +1,5 @@
-*
-!go.mod
-!go.sum
-!*.go
-*_test.go
+.git
+.github
+scripts
+target
+*.md

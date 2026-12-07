@@ -7,6 +7,15 @@ All changes noticeable to whoever runs the service. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Rewritten in Rust. The configuration, the OPDS feeds and the EPUBs are the same as before
+  (compared against 0.3.1 on all feeds and about 500 real bookmarks). The image is about 6 MB
+  instead of 8 MB, the service uses about 4 MB of memory instead of about 22 MB, and EPUBs with
+  many images are built about twice as fast.
+- The EPUB's ZIP entries are written without data descriptors or extra fields. The files in it
+  are unchanged.
+
 ## [0.3.1] - 2026-11-27
 
 ### Changed
