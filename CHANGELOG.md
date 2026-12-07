@@ -7,6 +7,8 @@ All changes noticeable to whoever runs the service. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Changed
 
 - Rewritten in Rust. The configuration, the OPDS feeds and the EPUBs are the same as before
