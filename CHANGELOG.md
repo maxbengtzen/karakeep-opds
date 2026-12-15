@@ -7,6 +7,10 @@ All changes noticeable to whoever runs the service. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- serde 1.0.230 (1.0.229 was yanked).
+
 ## [0.4.0] - 2026-12-07
 
 ### Changed
