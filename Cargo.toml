@@ -15,8 +15,6 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # The HTML5 parser for the article HTML (the same algorithm as golang.org/x/net/html).
 html5ever = "0.40.1"
-# Deflate for the EPUB (the ZIP container itself is written in src/zip.rs).
-miniz_oxide = "0.9.1"
 regex = "1"
 # reqwest: rustls with ring (no C-built aws-lc) and the root certificates embedded, so the scratch
 # image needs no certificate files.
@@ -30,6 +28,8 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 url = "2"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 webpki-roots = "1"
+# The EPUB's ZIP container; only deflate (pure Rust).
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util", "rt-multi-thread"] }

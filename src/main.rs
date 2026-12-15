@@ -22,7 +22,6 @@ mod server;
 mod text;
 mod time;
 mod urlenc;
-mod zip;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
