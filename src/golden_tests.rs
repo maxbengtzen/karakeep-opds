@@ -234,7 +234,7 @@ async fn golden() {
 }
 
 fn check_epub(name: &str, data: &[u8], failures: &mut Vec<String>) {
-    let files = crate::zip::read(data);
+    let files = crate::epub::unzip(data);
     let list: String =
         files.iter().map(|(n, stored, _)| format!("{n} {}\n", if *stored { "stored" } else { "deflated" })).collect();
     let want_list = String::from_utf8(read(&format!("golden/{name}.epub.list"))).unwrap();

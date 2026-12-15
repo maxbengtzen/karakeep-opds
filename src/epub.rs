@@ -2,12 +2,12 @@
 //! mimetype, container.xml, content.opf, images, stylesheet, the chapter, toc.ncx and nav.xhtml.
 
 use std::collections::HashMap;
+use std::io::{Cursor, Write};
 
 use crate::karakeep::FeedItem;
 use crate::sanitize::sanitize_article;
 use crate::text::{clean_text, py_strip, same_text, xhtml_attr, xml_attr, xml_text};
-use crate::time::{Micros, iso_seconds};
-use crate::zip::{Method, Writer};
+use crate::time::{Micros, civil, iso_seconds};
 
 pub fn image_ext(media_type: &str) -> Option<&'static str> {
     match media_type {
@@ -165,18 +165,62 @@ pub fn render_epub(item: &FeedItem, article_html: &str, images: &[SourceImage], 
     );
 
     // Text is compressed hard; the images are JPEG/PNG/GIF already, so a lighter level is enough.
-    let mut zip = Writer::new(now);
-    zip.add("mimetype", Method::Store, b"application/epub+zip");
-    zip.add("META-INF/container.xml", Method::Deflate(9), CONTAINER_XML.as_bytes());
-    zip.add("EPUB/content.opf", Method::Deflate(9), opf.as_bytes());
+    let mut zip = Epub::new(now);
+    zip.add("mimetype", None, b"application/epub+zip");
+    zip.add("META-INF/container.xml", Some(9), CONTAINER_XML.as_bytes());
+    zip.add("EPUB/content.opf", Some(9), opf.as_bytes());
     for im in &imgs {
-        zip.add(&format!("EPUB/{}", im.path), Method::Deflate(6), im.data);
+        zip.add(&format!("EPUB/{}", im.path), Some(6), im.data);
     }
-    zip.add("EPUB/style/book.css", Method::Deflate(9), BOOK_CSS.as_bytes());
-    zip.add("EPUB/content.xhtml", Method::Deflate(9), chapter.as_bytes());
-    zip.add("EPUB/toc.ncx", Method::Deflate(9), ncx.as_bytes());
-    zip.add("EPUB/nav.xhtml", Method::Deflate(9), nav.as_bytes());
+    zip.add("EPUB/style/book.css", Some(9), BOOK_CSS.as_bytes());
+    zip.add("EPUB/content.xhtml", Some(9), chapter.as_bytes());
+    zip.add("EPUB/toc.ncx", Some(9), ncx.as_bytes());
+    zip.add("EPUB/nav.xhtml", Some(9), nav.as_bytes());
     zip.finish()
+}
+
+/// The EPUB's ZIP container. Written to a seekable buffer, so the sizes go in the local headers
+/// (no data descriptors), as the EPUB container format prefers. Writing to memory with unique
+/// names can't fail.
+struct Epub {
+    zip: zip::ZipWriter<Cursor<Vec<u8>>>,
+    modified: zip::DateTime,
+}
+
+impl Epub {
+    /// All entries get the modification time `modified` (MS-DOS time, UTC, 1980–2107).
+    fn new(modified: Micros) -> Epub {
+        let c = civil(modified);
+        let modified = if c.year < 1980 {
+            zip::DateTime::default()
+        } else {
+            zip::DateTime::from_date_and_time(
+                c.year.min(2107) as u16,
+                c.month as u8,
+                c.day as u8,
+                c.hour as u8,
+                c.minute as u8,
+                c.second as u8,
+            )
+            .unwrap_or_default()
+        };
+        Epub { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), modified }
+    }
+
+    /// Adds an entry, stored or deflated at the given level.
+    fn add(&mut self, name: &str, deflate: Option<i64>, data: &[u8]) {
+        let method = if deflate.is_some() { zip::CompressionMethod::Deflated } else { zip::CompressionMethod::Stored };
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(method)
+            .compression_level(deflate)
+            .last_modified_time(self.modified);
+        self.zip.start_file(name, options).expect("start ZIP entry");
+        self.zip.write_all(data).expect("write ZIP entry");
+    }
+
+    fn finish(self) -> Vec<u8> {
+        self.zip.finish().expect("finish ZIP").into_inner()
+    }
 }
 
 /// `_chapter_body`: source link, cover image (unless the article already shows it) and the
@@ -228,9 +272,53 @@ fn fallback_article(item: &FeedItem) -> String {
     parts.join("\n")
 }
 
+/// Reads back an EPUB: (name, stored, data) per entry, in order. The CRCs are checked. For tests.
+#[cfg(test)]
+pub fn unzip(epub: &[u8]) -> Vec<(String, bool, Vec<u8>)> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut f = archive.by_index(i).unwrap();
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            (f.name().unwrap().into_owned(), f.compression() == zip::CompressionMethod::Stored, data)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mimetype entry comes first and is stored, with no extra field, so the file starts with
+    /// "mimetypeapplication/epub+zip" at byte 30. No entry has a data descriptor or extra fields.
+    #[test]
+    fn zip_container() {
+        let item = FeedItem { id: "bm".into(), kind: "text".into(), title: "Åsa".into(), ..Default::default() };
+        let images = [SourceImage { data: b"\x89PNG".to_vec(), media_type: "image/png".into(), source: String::new() }];
+        // 2026-12-15 12:34:57 UTC.
+        let book = render_epub(&item, "", &images, "test", 1_797_338_097 * crate::time::SECOND);
+        assert_eq!(&book[..4], b"PK\x03\x04");
+        assert_eq!(&book[30..58], b"mimetypeapplication/epub+zip");
+
+        let le16 = |i: usize| u16::from_le_bytes([book[i], book[i + 1]]);
+        let mut archive = zip::ZipArchive::new(Cursor::new(&book[..])).unwrap();
+        let mut names = Vec::new();
+        for i in 0..archive.len() {
+            let f = archive.by_index_raw(i).unwrap();
+            let h = f.header_start() as usize;
+            assert_eq!(&book[h..h + 4], b"PK\x03\x04");
+            assert_eq!(le16(h + 6) & 0x08, 0, "data descriptor flag");
+            assert_eq!(le16(h + 28), 0, "extra field length");
+            assert_eq!(f.extra_data_fields().count(), 0);
+            let m = f.last_modified().unwrap();
+            assert_eq!((m.year(), m.month(), m.day(), m.hour(), m.minute(), m.second()), (2026, 12, 15, 12, 34, 56));
+            names.push((f.name().unwrap().into_owned(), f.compression()));
+        }
+        assert_eq!(names[0], ("mimetype".into(), zip::CompressionMethod::Stored));
+        assert!(names[1..].iter().all(|(_, m)| *m == zip::CompressionMethod::Deflated));
+    }
 
     #[test]
     fn images_dedupe() {

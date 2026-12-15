@@ -10,6 +10,8 @@ All changes noticeable to whoever runs the service. The format follows
 ### Changed
 
 - serde 1.0.230 (1.0.229 was yanked).
+- The EPUB's ZIP container is written with the `zip` crate. The files in it are unchanged, but
+  the compressed bytes differ.
 
 ## [0.4.0] - 2026-12-07
 
