@@ -7,7 +7,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::entities::ENTITIES;
 use crate::fold::FOLD;
 
 pub const MAX_SUMMARY: usize = 500;
@@ -135,8 +134,19 @@ const REPLACEMENT_TABLE: [char; 32] = [
 /// All entities that do not end with ';' are 6 or fewer bytes long.
 const LONGEST_ENTITY_WITHOUT_SEMICOLON: usize = 6;
 
+/// Looks up a named character reference (without the '&') in the WHATWG table html5ever uses.
+/// The second char is '\0' for single-character entities. Go's table lacks "nGt;" and "nLt;", so
+/// they are left undecoded, as in the Go version. The table also maps every prefix of a name to
+/// (0, 0) for the tokenizer; those are not entities.
 fn entity(name: &[u8]) -> Option<(char, char)> {
-    ENTITIES.binary_search_by(|(k, _, _)| k.as_bytes().cmp(name)).ok().map(|i| (ENTITIES[i].1, ENTITIES[i].2))
+    if matches!(name, b"nGt;" | b"nLt;") {
+        return None;
+    }
+    let name = std::str::from_utf8(name).ok()?;
+    match html5ever::data::NAMED_ENTITIES.get(name)? {
+        (0, _) => None,
+        &(c1, c2) => Some((char::from_u32(c1)?, char::from_u32(c2)?)),
+    }
 }
 
 /// Go's `html.UnescapeString`.
@@ -342,6 +352,28 @@ mod tests {
             ("&eacute;&nbsp;&#x41;", "é A"),
         ] {
             assert_eq!(html_to_text(input), want, "html_to_text({input:?})");
+        }
+    }
+
+    /// Every name in Go's table (generated into entities.rs) and every prefix of one decodes the
+    /// same with html5ever's table.
+    #[test]
+    fn entities_match_go_table() {
+        use crate::entities::ENTITIES;
+        let go = |name: &[u8]| {
+            ENTITIES.binary_search_by(|(k, _, _)| k.as_bytes().cmp(name)).ok().map(|i| (ENTITIES[i].1, ENTITIES[i].2))
+        };
+        let mut checked = 0;
+        for (name, _, _) in ENTITIES.iter() {
+            for n in 1..=name.len() {
+                let key = &name.as_bytes()[..n];
+                assert_eq!(entity(key), go(key), "{:?}", std::str::from_utf8(key));
+                checked += 1;
+            }
+        }
+        assert!(checked > 10_000);
+        for (name, _) in html5ever::data::NAMED_ENTITIES.entries() {
+            assert_eq!(entity(name.as_bytes()), go(name.as_bytes()), "{name:?}");
         }
     }
 

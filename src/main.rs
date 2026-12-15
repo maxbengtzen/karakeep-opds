@@ -7,6 +7,7 @@ mod base64;
 mod config;
 mod dashboard;
 mod dom;
+#[cfg(test)]
 mod entities;
 mod epub;
 mod fold;
