@@ -12,9 +12,13 @@ license = "GPL-3.0-or-later"
 # The HTTP server (one handler that routes by itself, like Go's ServeMux did).
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 # Fetching the article's images concurrently.
+# Basic authentication (Go's base64.StdEncoding); already a dependency of hyper-util.
+base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # The HTML5 parser for the article HTML (the same algorithm as golang.org/x/net/html).
 html5ever = "0.40.1"
+# URL escaping like Go's net/url (with Go's character sets); already a dependency of url.
+percent-encoding = "2.3"
 regex = "1"
 # reqwest: rustls with ring (no C-built aws-lc) and the root certificates embedded, so the scratch
 # image needs no certificate files.

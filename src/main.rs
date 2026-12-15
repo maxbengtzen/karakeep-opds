@@ -3,7 +3,6 @@
 //!
 //! A port of https://github.com/yazdipour/karakeep-opds (GPL-3.0-or-later).
 
-mod base64;
 mod config;
 mod dashboard;
 mod dom;
