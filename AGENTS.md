@@ -36,9 +36,13 @@ GPL-3.0-or-later.
 - **Ask the owner before anything visible outside the repository:** pushing a version tag (which
   publishes an image and a GitHub Release) and deploying.
 - **Never reuse a version number.** Never move or delete a published tag.
-- **Keep dependencies minimal**, and only with licenses `deny.toml` allows. TLS is rustls with
-  `ring` and embedded root certificates (webpki-roots); nothing that needs OpenSSL or C libraries
-  at runtime, since the binary is static (musl). `unsafe` is forbidden (`unsafe_code = "forbid"`).
+- **Prefer a well-known, maintained crate to code of our own** for parsers, protocols, formats and
+  cryptography. Pure Rust only, with `ring`/RustCrypto for cryptography (no aws-lc, no OpenSSL):
+  the binary is static (musl). `cargo deny check` must pass (licenses `deny.toml` allows), and ask
+  the owner before adding a direct dependency. Write our own code only where the output must
+  deliberately be exact (parity with the Python original or the Go version). TLS is rustls with
+  `ring` and embedded root certificates (webpki-roots). `unsafe` is forbidden
+  (`unsafe_code = "forbid"`).
 - **The container runs read-only** as 1000:1000 in a `scratch` image. The code must not write to
   disk.
 - **The OPDS feeds must be byte for byte the same as the original's.** An intentional difference
