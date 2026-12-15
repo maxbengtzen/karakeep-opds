@@ -579,8 +579,10 @@ name = "karakeep-opds"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64",
  "futures-util",
  "html5ever",
+ "percent-encoding",
  "regex",
  "reqwest",
  "ring",

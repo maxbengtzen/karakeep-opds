@@ -10,6 +10,8 @@ use std::time::Instant;
 use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
 use crate::config::Config;
 use crate::dashboard::{Stats, card};
@@ -147,13 +149,27 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Go's `base64.StdEncoding`: padding required, bits after the last byte ignored.
+const GO_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
+);
+
+/// Go's `base64.StdEncoding.DecodeString`, which ignores line breaks.
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let s: Vec<u8> = input.iter().copied().filter(|&c| c != b'\r' && c != b'\n').collect();
+    GO_BASE64.decode(s).ok()
+}
+
 /// Requires Basic authentication. The responses match FastAPI's HTTPBasic, except that a wrong
 /// password also gets WWW-Authenticate, so the reader prompts again.
 fn auth(app: &App, headers: &HeaderMap) -> Option<Response<Body>> {
     let challenge =
         |msg| with_header(detail_response(StatusCode::UNAUTHORIZED, msg), header::WWW_AUTHENTICATE, "Basic");
     let h = header_str(headers, header::AUTHORIZATION);
-    let creds = if has_prefix_fold(h, "Basic ") { crate::base64::decode(&h[6..]) } else { None };
+    let creds = if has_prefix_fold(h, "Basic ") { decode_base64(&h[6..]) } else { None };
     let Some(creds) = creds else {
         return Some(challenge("Not authenticated"));
     };
@@ -328,4 +344,25 @@ pub async fn check_karakeep(app: &App, timeout: std::time::Duration) {
         _ => 0,
     };
     app.stats.karakeep.set(status);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_base64 as decode;
+
+    #[test]
+    fn base64_like_go() {
+        assert_eq!(decode(b"cmVhZGVyOnNlY3JldA==").unwrap(), b"reader:secret");
+        assert_eq!(decode(b"YWJj").unwrap(), b"abc");
+        assert_eq!(decode(b"YQ==").unwrap(), b"a");
+        assert_eq!(decode(b"YR==").unwrap(), b"a");
+        assert_eq!(decode(b"YW\r\nJj").unwrap(), b"abc");
+        assert_eq!(decode(b"").unwrap(), b"");
+        assert!(decode(b"YQ=").is_none());
+        assert!(decode(b"YQ").is_none());
+        assert!(decode(b"Y===").is_none());
+        assert!(decode(b"YQ==YWJj").is_none());
+        assert!(decode(b"YW*j").is_none());
+        assert!(decode(b"YW-_").is_none());
+    }
 }

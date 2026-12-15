@@ -1,73 +1,41 @@
 //! URL escaping and query strings the way Go's net/url does them. Values are bytes, since Go
 //! strings (and therefore a query or a path) may hold invalid UTF-8.
 
-const HEX: &[u8; 16] = b"0123456789ABCDEF";
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, percent_encode};
 
-fn unreserved(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~')
-}
+/// What Go leaves unescaped everywhere: letters, digits and "-_.~".
+const UNRESERVED: AsciiSet = NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
-/// `url.QueryEscape`: space becomes '+'.
+/// `url.QueryEscape` escapes everything else (space becomes '+', see below).
+const QUERY: &AsciiSet = &UNRESERVED;
+
+/// `url.PathEscape` also leaves "$&+:=@" alone ('/', ';', ',' and '?' are escaped).
+const PATH: &AsciiSet = &UNRESERVED.remove(b'$').remove(b'&').remove(b'+').remove(b':').remove(b'=').remove(b'@');
+
+/// `url.QueryEscape`: space becomes '+'. A '%' in the input is escaped, so "%20" in the output is
+/// always a space.
 pub fn query_escape(v: &[u8]) -> String {
-    let mut out = String::with_capacity(v.len());
-    for &c in v {
-        if unreserved(c) {
-            out.push(c as char);
-        } else if c == b' ' {
-            out.push('+');
-        } else {
-            push_hex(&mut out, c);
-        }
-    }
-    out
+    percent_encode(v, QUERY).to_string().replace("%20", "+")
 }
 
-/// `url.PathEscape`: a path segment ('/' and ';' and ',' and '?' are escaped too).
+/// `url.PathEscape`: a path segment.
 pub fn path_escape(v: &[u8]) -> String {
-    let mut out = String::with_capacity(v.len());
-    for &c in v {
-        if unreserved(c) || matches!(c, b'$' | b'&' | b'+' | b':' | b'=' | b'@') {
-            out.push(c as char);
-        } else {
-            push_hex(&mut out, c);
-        }
-    }
-    out
+    percent_encode(v, PATH).to_string()
 }
 
-fn push_hex(out: &mut String, c: u8) {
-    out.push('%');
-    out.push(HEX[(c >> 4) as usize] as char);
-    out.push(HEX[(c & 15) as usize] as char);
-}
-
-fn unhex(c: u8) -> Option<u8> {
-    (c as char).to_digit(16).map(|d| d as u8)
-}
-
-/// `url.QueryUnescape` (`plus`) or `url.PathUnescape`. `None` for a bad % escape.
+/// `url.QueryUnescape` (`plus`) or `url.PathUnescape`. `None` for a bad % escape, which
+/// percent-encoding would pass through.
 pub fn unescape(s: &[u8], plus: bool) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        match s[i] {
-            b'%' => {
-                let hi = unhex(*s.get(i + 1)?)?;
-                let lo = unhex(*s.get(i + 2)?)?;
-                out.push(hi << 4 | lo);
-                i += 3;
-            }
-            b'+' if plus => {
-                out.push(b' ');
-                i += 1;
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
+    for (i, _) in s.iter().enumerate().filter(|&(_, &c)| c == b'%') {
+        if !s.get(i + 1..i + 3).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) {
+            return None;
         }
     }
-    Some(out)
+    if plus && s.contains(&b'+') {
+        let s: Vec<u8> = s.iter().map(|&c| if c == b'+' { b' ' } else { c }).collect();
+        return Some(percent_decode(&s).collect());
+    }
+    Some(percent_decode(s).collect())
 }
 
 /// `r.URL.Query().Get(key)`: the first value, after `url.ParseQuery`'s rules (pairs with ';' or a
@@ -119,6 +87,18 @@ mod tests {
     fn escaping() {
         assert_eq!(query_escape("å & b+c/~".as_bytes()), "%C3%A5+%26+b%2Bc%2F~");
         assert_eq!(path_escape(b"a/b;c,d?e $&+:=@"), "a%2Fb%3Bc%2Cd%3Fe%20$&+:=@");
+        assert_eq!(query_escape(b"%20*!'()\xff"), "%2520%2A%21%27%28%29%FF");
+        assert_eq!(path_escape(b"%20*~\x00"), "%2520%2A~%00");
+    }
+
+    #[test]
+    fn unescaping() {
+        assert_eq!(unescape(b"a+b%2B%c3%A5", true).unwrap(), "a b+å".as_bytes());
+        assert_eq!(unescape(b"a+b%2B", false).unwrap(), b"a+b+");
+        assert_eq!(unescape(b"%FF", false).unwrap(), b"\xff");
+        for bad in [&b"%"[..], b"%2", b"%zz", b"a%2g", b"%%41"] {
+            assert_eq!(unescape(bad, true), None, "{bad:?}");
+        }
     }
 
     #[test]
