@@ -28,6 +28,8 @@ All changes noticeable to whoever runs the service. The format follows
 - Image fetching also refuses a few more reserved address ranges (deprecated IPv4-compatible and
   site-local IPv6 addresses, 6to4 relays, documentation and segment-routing ranges).
 - Comparing the login no longer reveals the length of the user name or password through timing.
+- The published image carries an SBOM and build provenance, and the build's actions are pinned to
+  exact commits.
 
 ## [0.4.1] - 2026-12-15
 
