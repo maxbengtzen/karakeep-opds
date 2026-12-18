@@ -1,7 +1,9 @@
 name: Test and publish image
 
-# Every push and pull request is tested. A vX.Y.Z tag is tested and then published as
-# ghcr.io/<owner>/karakeep-opds:X.Y.Z, with a GitHub Release from CHANGELOG.md.
+# Every push and pull request is tested on amd64 and arm64. A vX.Y.Z tag is tested and then
+# published as the multi-platform image ghcr.io/<owner>/karakeep-opds:X.Y.Z (linux/amd64 and
+# linux/arm64), with a GitHub Release from CHANGELOG.md. Each platform is built natively on its own
+# runner, pushed by digest, and the digests are then joined into one image index.
 
 on:
   push:
@@ -18,9 +20,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,16 +42,22 @@ jobs:
           context: .
           target: test
           push: false
-          cache-from: type=gha,scope=test
-          cache-to: type=gha,scope=test,mode=max,ignore-error=true
+          cache-from: type=gha,scope=test-${{ matrix.runner }}
+          cache-to: type=gha,scope=test-${{ matrix.runner }},mode=max,ignore-error=true
 
-  publish:
+  build:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
-      contents: write # GitHub Release
       packages: write # ghcr
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,36 +65,96 @@ jobs:
           persist-credentials: false
       - name: Tag must match VERSION and exist in CHANGELOG.md
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          test "$version" = "$(cat VERSION)" \
+          test "${GITHUB_REF_NAME#v}" = "$(cat VERSION)" \
             || { echo "::error::Tag $GITHUB_REF_NAME does not match VERSION"; exit 1; }
-          scripts/changelog.sh notes "$version" > release-notes.md
+          scripts/changelog.sh notes "${GITHUB_REF_NAME#v}" > /dev/null
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-      # The image is built from scratch (no cache) and carries provenance and an SBOM, so what is
-      # published can be traced to this commit.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      # Built from scratch (no cache), with provenance and an SBOM, so what is published can be
+      # traced to this commit. Pushed without a tag; the publish job tags the joined index.
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
+          platforms: ${{ matrix.platform }}
           pull: true
           no-cache: true
           provenance: mode=max
           sbom: true
-          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+          echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ env.PLATFORM_PAIR }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # GitHub Release
+      packages: write # ghcr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release notes from CHANGELOG.md
+        run: scripts/changelog.sh notes "${GITHUB_REF_NAME#v}" > release-notes.md
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: digests
+          pattern: digest-*
+          merge-multiple: true
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join the platforms and tag the image
+        working-directory: digests
+        run: |
+          digests=(*)
+          test "${#digests[@]}" -eq 2 || { echo "::error::Expected two platform digests"; exit 1; }
+          mapfile -t tags < <(jq -r '.tags[] | "--tag=" + .' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          docker buildx imagetools create "${tags[@]}" "${digests[@]/#/$IMAGE@sha256:}"
+      - name: Check the image
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          for platform in linux/amd64 linux/arm64; do
+            docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' \
+              | jq -e --arg p "$platform" '[.manifests[].platform | "\(.os)/\(.architecture)"] | index($p)' >/dev/null \
+              || { echo "::error::$platform is missing"; exit 1; }
+          done
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
