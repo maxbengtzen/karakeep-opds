@@ -51,7 +51,8 @@ where
 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, axum::Router::new().fallback(handler)).await });
+    let router = axum::Router::new().fallback(handler);
+    tokio::spawn(crate::http::serve(listener, router, crate::http::Limits::default(), std::future::pending()));
     format!("http://{addr}")
 }
 

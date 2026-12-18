@@ -5,7 +5,7 @@ agree on the direction before you spend time on it.
 
 ## Building and testing
 
-You only need Docker. This runs what CI runs (formatting, clippy with warnings as errors, and the
+You only need Docker, on amd64 or arm64. This runs what CI runs (formatting, clippy with warnings as errors, and the
 tests), with the pinned Rust version:
 
 ```sh
@@ -47,6 +47,7 @@ assistants, but applies to everyone.
 
 | | |
 |---|---|
+| `src/http.rs` | Serving the connections, with time limits |
 | `src/server.rs` | Routing, authentication and the handlers |
 | `src/karakeep.rs` | The client for Karakeep's API, and bookmarks turned into feed items |
 | `src/opds.rs` | OPDS 1.2 (Atom) and OPDS 2 (JSON) |

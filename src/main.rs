@@ -10,6 +10,7 @@ mod epub;
 mod fold;
 #[cfg(test)]
 mod golden_tests;
+mod http;
 mod images;
 mod json;
 mod karakeep;
@@ -92,11 +93,10 @@ async fn serve(cfg: config::Config, log: Logger) -> i32 {
             return 1;
         }
     };
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
     if !app.cfg.dashboard_token.is_empty() {
         // Checks Karakeep now and then every minute, so the card can answer immediately.
         let app = app.clone();
-        let mut stop = stop_rx.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
             loop {
@@ -116,25 +116,11 @@ async fn serve(cfg: config::Config, log: Logger) -> i32 {
         &[("version", V::S(version())), ("addr", V::S(&app.cfg.listen_addr))],
     );
 
-    let mut stopped = stop_rx.clone();
-    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
-        let _ = stopped.wait_for(|s| *s).await;
-    });
-    let signal = async move {
+    let shutdown = async move {
         shutdown_signal().await;
         let _ = stop_tx.send(true);
-        // Open connections get ten seconds to finish.
-        tokio::time::sleep(Duration::from_secs(10)).await;
     };
-    tokio::select! {
-        r = server.into_future() => {
-            if let Err(e) = r {
-                log.log(Level::Error, "server stopped", &[("err", V::S(&e.to_string()))]);
-                return 1;
-            }
-        }
-        _ = signal => {}
-    }
+    http::serve(listener, router, http::Limits::default(), shutdown).await;
     0
 }
 

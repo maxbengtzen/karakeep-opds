@@ -22,5 +22,8 @@ Fixes are released as a new patch version of the latest release; older versions 
   system. The dependencies are checked against the RustSec advisory database on every change and
   weekly.
 
-Not protected by the service itself: the number of login attempts (limit them in the reverse
-proxy if needed) and slow or idle connections (a reverse proxy handles those too).
+- **Connections are time-limited.** A client gets 30 seconds to send a request's headers, idle
+  connections are closed after the same time, and a connection is closed after ten minutes.
+
+Not limited by the service itself: the number of login attempts. Limit them in the reverse proxy if
+needed.
