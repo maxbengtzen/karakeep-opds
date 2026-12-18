@@ -24,7 +24,7 @@ MB of memory. See [`testdata/README.md`](testdata/README.md) for the few intenti
    ```yaml
    services:
      karakeep-opds:
-       image: ghcr.io/maxbengtzen/karakeep-opds:0.4.1
+       image: ghcr.io/maxbengtzen/karakeep-opds:0.4.2
        restart: unless-stopped
        env_file: .env
        read_only: true

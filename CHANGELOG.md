@@ -7,6 +7,8 @@ All changes noticeable to whoever runs the service. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-18
+
 ### Added
 
 - The image is also built for `linux/arm64` (Raspberry Pi 3 and later with a 64-bit OS, Apple
