@@ -1,8 +1,10 @@
 //! A small arena DOM for html5ever, shaped like golang.org/x/net/html's tree: a template's
-//! contents are its children, and adjacent text is merged.
+//! contents are its children, and adjacent text is merged. Only the attributes the EPUB uses are
+//! kept, and the tree owns its strings, so it can move between threads.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
@@ -16,7 +18,8 @@ pub enum Data {
     Text(String),
     Element {
         name: QualName,
-        attrs: Vec<Attribute>,
+        /// Local name and value of the attributes in [`KEPT_ATTRS`].
+        attrs: Vec<(LocalName, String)>,
     },
     /// Comments, processing instructions and doctypes: ignored.
     Other,
@@ -26,10 +29,31 @@ pub struct Node {
     pub parent: Option<Id>,
     pub children: Vec<Id>,
     pub data: Data,
+    /// The depth when the node was inserted (the document is 0); only used while parsing.
+    depth: u32,
 }
 
 pub struct Dom {
     pub nodes: Vec<Node>,
+}
+
+/// The parser stops when the tree gets deeper than this, and what follows is left out. For every
+/// tag the HTML parsing algorithm walks the stack of open elements, so the time grows with the
+/// square of the depth: tens of thousands of nested elements would keep a thread busy for
+/// minutes. Browsers cap the depth at 512; no real article comes close.
+const MAX_PARSE_DEPTH: u32 = 512;
+
+/// The parser is fed this much at a time, and the depth is checked in between.
+const PARSE_CHUNK: usize = 8 << 10;
+
+/// The attributes that are read (links and images); everything else is dropped while parsing.
+const KEPT_ATTRS: [&str; 4] = ["alt", "href", "src", "srcset"];
+
+fn kept_attrs(attrs: Vec<Attribute>) -> impl Iterator<Item = (LocalName, String)> {
+    attrs
+        .into_iter()
+        .filter(|a| a.name.ns == ns!() && KEPT_ATTRS.contains(&&*a.name.local))
+        .map(|a| (a.name.local, a.value.to_string()))
 }
 
 impl Dom {
@@ -42,7 +66,15 @@ impl Dom {
             tree_builder: TreeBuilderOpts { scripting_enabled: false, ..Default::default() },
             ..Default::default()
         };
-        parse_document(Sink::default(), opts).one(StrTendril::from(html))
+        let too_deep = Rc::new(Cell::new(false));
+        let mut parser = parse_document(Sink::new(too_deep.clone()), opts);
+        let mut rest = html;
+        while !rest.is_empty() && !too_deep.get() {
+            let (chunk, tail) = rest.split_at(rest.floor_char_boundary(PARSE_CHUNK));
+            parser.process(StrTendril::from(chunk));
+            rest = tail;
+        }
+        parser.finish()
     }
 
     /// The element's local name if it is an HTML element.
@@ -55,9 +87,7 @@ impl Dom {
 
     pub fn attr(&self, id: Id, key: &str) -> &str {
         match &self.nodes[id].data {
-            Data::Element { attrs, .. } => {
-                attrs.iter().find(|a| a.name.ns == ns!() && &*a.name.local == key).map_or("", |a| &a.value)
-            }
+            Data::Element { attrs, .. } => attrs.iter().find(|(name, _)| &**name == key).map_or("", |(_, v)| v),
             _ => "",
         }
     }
@@ -65,20 +95,12 @@ impl Dom {
 
 struct Sink {
     nodes: RefCell<Vec<Node>>,
-    quirks: Cell<QuirksMode>,
-}
-
-impl Default for Sink {
-    fn default() -> Sink {
-        Sink {
-            nodes: RefCell::new(vec![Node { parent: None, children: vec![], data: Data::Document }]),
-            quirks: Cell::new(QuirksMode::NoQuirks),
-        }
-    }
+    /// Set when a node is inserted deeper than [`MAX_PARSE_DEPTH`].
+    too_deep: Rc<Cell<bool>>,
 }
 
 #[derive(Debug)]
-pub struct Name(QualName);
+struct Name(QualName);
 
 impl ElemName for Name {
     fn ns(&self) -> &Namespace {
@@ -89,16 +111,29 @@ impl ElemName for Name {
     }
 }
 
+/// The index of `id` among `children`. Searched from the end, since the parser works at the end
+/// of the tree: a long run of misplaced nodes must not cost a scan of all siblings each.
+fn position(children: &[Id], id: Id) -> Option<usize> {
+    children.iter().rposition(|&c| c == id)
+}
+
 impl Sink {
+    fn new(too_deep: Rc<Cell<bool>>) -> Sink {
+        let document = Node { parent: None, children: vec![], data: Data::Document, depth: 0 };
+        Sink { nodes: RefCell::new(vec![document]), too_deep }
+    }
+
     fn new_node(&self, data: Data) -> Id {
         let mut nodes = self.nodes.borrow_mut();
-        nodes.push(Node { parent: None, children: vec![], data });
+        nodes.push(Node { parent: None, children: vec![], data, depth: 0 });
         nodes.len() - 1
     }
 
     fn detach(nodes: &mut [Node], id: Id) {
-        if let Some(p) = nodes[id].parent.take() {
-            nodes[p].children.retain(|&c| c != id);
+        if let Some(p) = nodes[id].parent.take()
+            && let Some(i) = position(&nodes[p].children, id)
+        {
+            nodes[p].children.remove(i);
         }
     }
 
@@ -114,7 +149,8 @@ impl Sink {
                         return;
                     }
                 }
-                nodes.push(Node { parent: Some(parent), children: vec![], data: Data::Text(text.to_string()) });
+                let (data, depth) = (Data::Text(text.to_string()), nodes[parent].depth + 1);
+                nodes.push(Node { parent: Some(parent), children: vec![], data, depth });
                 let id = nodes.len() - 1;
                 nodes[parent].children.insert(index, id);
             }
@@ -122,6 +158,10 @@ impl Sink {
                 Self::detach(&mut nodes, id);
                 let index = index.min(nodes[parent].children.len());
                 nodes[id].parent = Some(parent);
+                nodes[id].depth = nodes[parent].depth + 1;
+                if nodes[id].depth > MAX_PARSE_DEPTH {
+                    self.too_deep.set(true);
+                }
                 nodes[parent].children.insert(index, id);
             }
         }
@@ -151,7 +191,7 @@ impl TreeSink for Sink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _flags: ElementFlags) -> Id {
-        self.new_node(Data::Element { name, attrs })
+        self.new_node(Data::Element { name, attrs: kept_attrs(attrs).collect() })
     }
 
     fn create_comment(&self, _text: StrTendril) -> Id {
@@ -186,22 +226,20 @@ impl TreeSink for Sink {
         x == y
     }
 
-    fn set_quirks_mode(&self, mode: QuirksMode) {
-        self.quirks.set(mode);
-    }
+    fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Id, new_node: NodeOrText<Id>) {
         let (parent, index) = {
             let nodes = self.nodes.borrow();
             let Some(parent) = nodes[*sibling].parent else { return };
-            let index = nodes[parent].children.iter().position(|c| c == sibling).unwrap_or(0);
+            let index = position(&nodes[parent].children, *sibling).unwrap_or(0);
             (parent, index)
         };
         // A node that is moved from earlier in the same parent shifts the index by one.
         if let NodeOrText::AppendNode(id) = &new_node {
             let nodes = self.nodes.borrow();
             if nodes[*id].parent == Some(parent) {
-                let old = nodes[parent].children.iter().position(|c| c == id).unwrap_or(usize::MAX);
+                let old = position(&nodes[parent].children, *id).unwrap_or(usize::MAX);
                 if old < index {
                     drop(nodes);
                     self.insert(parent, index - 1, new_node);
@@ -214,9 +252,9 @@ impl TreeSink for Sink {
 
     fn add_attrs_if_missing(&self, target: &Id, attrs: Vec<Attribute>) {
         if let Data::Element { attrs: existing, .. } = &mut self.nodes.borrow_mut()[*target].data {
-            for a in attrs {
-                if !existing.iter().any(|e| e.name == a.name) {
-                    existing.push(a);
+            for (name, value) in kept_attrs(attrs) {
+                if !existing.iter().any(|(e, _)| *e == name) {
+                    existing.push((name, value));
                 }
             }
         }
@@ -267,5 +305,22 @@ mod tests {
             out,
             "<html><head></head><body><p>a<b>b<i>c</i></b><i>d</i>ex<table><tbody><tr><td>y</td></tr></tbody></table><template><img></img></template></p></body></html>"
         );
+    }
+
+    /// A tree deeper than the limit is cut off there, in time that doesn't grow with the square
+    /// of the input, and a multi-byte character on a chunk boundary survives.
+    #[test]
+    fn depth_limit_and_chunks() {
+        let dom = Dom::parse(&format!("<p>before</p>{}after", "<div>".repeat(200_000)));
+        let mut out = String::new();
+        dump(&dom, Dom::DOCUMENT, &mut out);
+        assert!(out.contains("<p>before</p>") && !out.contains("after"));
+        assert!(dom.nodes.len() < 20_000, "{} nodes", dom.nodes.len());
+
+        let text = format!("{}åäö", "x".repeat(PARSE_CHUNK - 1)).repeat(3);
+        let dom = Dom::parse(&text);
+        let mut out = String::new();
+        dump(&dom, Dom::DOCUMENT, &mut out);
+        assert_eq!(out, format!("<html><head></head><body>{text}</body></html>"));
     }
 }

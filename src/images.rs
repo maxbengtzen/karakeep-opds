@@ -48,6 +48,7 @@ pub fn public_ip(ip: IpAddr) -> bool {
             ([100, 64, 0, 0], 10),   // CGNAT
             ([192, 0, 0, 0], 24),    // IETF protocol assignments
             ([192, 0, 2, 0], 24),    // documentation
+            ([192, 88, 99, 0], 24),  // 6to4 relays (deprecated)
             ([198, 18, 0, 0], 15),   // benchmarking
             ([198, 51, 100, 0], 24), // documentation
             ([203, 0, 113, 0], 24),  // documentation
@@ -56,8 +57,7 @@ pub fn public_ip(ip: IpAddr) -> bool {
         .iter()
         .any(|&(net, bits)| in_v4(v4, net, bits)),
         IpAddr::V6(v6) => ![
-            (0, 128),                           // unspecified
-            (1, 128),                           // loopback
+            (0, 96),                            // unspecified, loopback, IPv4-compatible (deprecated)
             (0xfc00 << 112, 7),                 // unique local (private)
             (0xfe80 << 112, 10),                // link-local
             (0xff00 << 112, 8),                 // multicast
@@ -67,6 +67,9 @@ pub fn public_ip(ip: IpAddr) -> bool {
             (0x2001 << 112, 23),                // IETF protocol assignments
             ((0x2001_0db8u128) << 96, 32),      // documentation
             (0x2002 << 112, 16),                // 6to4
+            (0x3fff << 112, 20),                // documentation
+            (0x5f00 << 112, 16),                // segment routing
+            (0xfec0 << 112, 10),                // site-local (deprecated)
         ]
         .iter()
         .any(|&(net, bits)| in_v6(v6, net, bits)),
@@ -207,6 +210,12 @@ mod tests {
             ("::", false),
             ("ff02::1", false),
             ("2001:db8::1", false),
+            ("::7f00:1", false),
+            ("::ffff:0808:0808", true),
+            ("192.88.99.1", false),
+            ("3fff::1", false),
+            ("fec0::1", false),
+            ("2001:4860:4860::8888", true),
         ] {
             assert_eq!(public_ip(s.parse().unwrap()), want, "{s}");
         }

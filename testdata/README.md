@@ -35,6 +35,7 @@ In the EPUB (only `content.xhtml` differs; the other files are compared byte for
   unwrapped).
 - Text notes keep their paragraphs (the original merged everything into one paragraph).
 - An image that appears twice with different URLs is shown in both places.
+- An article nested deeper than 512 levels is cut off there (the original had no limit).
 
 Compared against a real Karakeep instance before switching (50 bookmarks): all OPDS feeds were
 identical, and the EPUBs had the same text and images apart from the differences above.

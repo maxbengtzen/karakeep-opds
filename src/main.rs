@@ -81,6 +81,7 @@ async fn serve(cfg: config::Config, log: Logger) -> i32 {
         log,
         stats: dashboard::Stats { started: time::now(), ..Default::default() },
         version: version(),
+        epub_slots: tokio::sync::Semaphore::new(server::MAX_EPUB_BUILDS),
         cfg,
     });
 

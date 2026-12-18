@@ -7,6 +7,27 @@ All changes noticeable to whoever runs the service. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The article is parsed once instead of twice when an EPUB is built, and only the attributes that
+  are used are kept in memory.
+- At most four EPUBs are built at the same time; further downloads wait their turn. This bounds
+  the memory a burst of downloads can use.
+- A bug while building an EPUB answers that request with 500 and is logged, instead of stopping
+  the service.
+- `OPDS_USERNAME` with a `:` is rejected at startup (such a user could never log in).
+- Every response has `X-Content-Type-Options: nosniff`.
+
+### Security
+
+- An article with extremely deep nesting could stop the service (stack overflow) or keep it busy
+  for minutes. Parsing now stops at 512 levels, like browsers do, and what follows is left out.
+- A page with a very long run of misplaced elements in a table could keep the service busy for a
+  long time.
+- Image fetching also refuses a few more reserved address ranges (deprecated IPv4-compatible and
+  site-local IPv6 addresses, 6to4 relays, documentation and segment-routing ranges).
+- Comparing the login no longer reveals the length of the user name or password through timing.
+
 ## [0.4.1] - 2026-12-15
 
 ### Changed

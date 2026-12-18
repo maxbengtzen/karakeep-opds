@@ -1,6 +1,7 @@
 //! Configuration from environment variables. The names are the same as in the original.
 
-#[derive(Clone, Debug, Default)]
+/// Holds secrets, so it deliberately has no `Debug`.
+#[derive(Clone, Default)]
 pub struct Config {
     /// KARAKEEP_BASE_URL + KARAKEEP_API_PATH.
     pub karakeep_origin: String,
@@ -28,6 +29,10 @@ pub fn load(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
     let username = need("OPDS_USERNAME");
     let password = need("OPDS_PASSWORD");
     let base = need("KARAKEEP_BASE_URL");
+    if username.contains(':') {
+        // Basic authentication separates the user name from the password with the first colon.
+        errs.push("OPDS_USERNAME must not contain ':'".into());
+    }
     let mut cfg = Config {
         token,
         username,
@@ -139,8 +144,9 @@ mod tests {
             ("KARAKEEP_BASE_URL", "ftp://x"),
             ("SERVICE_BASE_URL", "not a url://"),
             ("DASHBOARD_TOKEN", "too-short"),
+            ("OPDS_USERNAME", "a:b"),
         ] {
-            assert!(env(&[bad]).is_err(), "{bad:?}");
+            assert!(env(&[bad]).is_err_and(|e| e.contains(bad.0)), "{bad:?}");
         }
     }
 }

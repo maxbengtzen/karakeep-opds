@@ -156,9 +156,14 @@ fn status_error(resp: reqwest::Response) -> Result<reqwest::Response, Error> {
     Ok(resp)
 }
 
-/// The body, or `None` if it is larger than `max` bytes.
+/// The body, or `None` if it is larger than `max` bytes. A declared length over the limit is
+/// refused before anything is read.
 pub async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Option<Vec<u8>>, reqwest::Error> {
-    let mut data = Vec::new();
+    let declared = resp.content_length().map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    if declared > max {
+        return Ok(None);
+    }
+    let mut data = Vec::with_capacity(declared);
     while let Some(chunk) = resp.chunk().await? {
         if data.len() + chunk.len() > max {
             return Ok(None);
