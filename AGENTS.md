@@ -22,7 +22,8 @@ GPL-3.0-or-later.
 | Image | `ghcr.io/maxbengtzen/karakeep-opds`, built by GitHub Actions on `vX.Y.Z` tags |
 | Version | `VERSION` |
 | Release scripts | `scripts/release.sh` (cuts a release) and `scripts/changelog.sh` (called by `release.sh` and by GitHub Actions) |
-| CI | `.github/workflows/publish.yml` (test, publish), `.github/workflows/deny.yml` (`cargo deny`: advisories, licenses, sources; `deny.toml`) |
+| CI | `.github/workflows/publish.yml` (test, publish), `.github/workflows/deny.yml` (`cargo deny`: advisories, licenses, sources; `deny.toml`). Actions are pinned to a commit; Dependabot updates them |
+| For people | `README.md` (running it), `CONTRIBUTING.md`, `SECURITY.md`. Keep them in step with the code |
 
 ## Rules
 
@@ -53,11 +54,19 @@ GPL-3.0-or-later.
 - **Image fetching is an SSRF protection** (`images.rs`): the client's DNS resolver only returns
   public addresses, IP literals are checked on every redirect, and proxies are not used. Don't
   replace it with a check of the URL before the request.
+- **Article HTML is hostile input.** A bookmarked page decides what it contains, and the service
+  must survive it: sizes are bounded where the data is read, the parser stops at a depth limit
+  (`dom.rs`), deeper nesting than `MAX_DEPTH` is flattened before the recursive passes
+  (`sanitize.rs`), and at most `MAX_EPUB_BUILDS` EPUBs are built at a time. A stack overflow or
+  running out of memory stops the whole service; a panic only fails the request (the release
+  profile unwinds, so don't add `panic = "abort"`).
 
 ## Developing and testing
 
 Everything CI checks (formatting, clippy with warnings as errors, and the tests) runs in the
-Dockerfile's `test` target, with the pinned Rust version:
+Dockerfile's `test` target, with the pinned Rust version. The `test` and `build` stages are
+independent of each other; both start from `base` and compile the dependencies in a layer of
+their own:
 
 ```sh
 docker build --target test .
@@ -107,8 +116,9 @@ as the change, for whoever runs the service. Use the headings `### Added`, `### 
    (`git log --oneline v$(cat VERSION)..HEAD`).
 2. Choose the version and **ask the owner** before continuing.
 3. `scripts/release.sh patch` (or `minor` / `major` / an exact number). It checks the working tree
-   and `Unreleased`, runs the tests (`docker build --target test .`), writes `VERSION`, moves
-   `Unreleased` to the new version, commits and creates an annotated tag.
+   and `Unreleased`, runs the tests (`docker build --target test .`), writes `VERSION` and the
+   image tag in `README.md`, moves `Unreleased` to the new version, commits and creates an
+   annotated tag.
 4. `git push --follow-tags`. `publish.yml` checks that the tag matches `VERSION`, publishes
    `ghcr.io/maxbengtzen/karakeep-opds:X.Y.Z` and creates a GitHub Release from `CHANGELOG.md`.
 5. Deploy as described in `AGENTS.local.md`, if it exists, and ask the owner first.
