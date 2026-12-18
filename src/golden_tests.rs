@@ -74,6 +74,7 @@ fn app(cfg: Config, karakeep_http: reqwest::Client, fetch: crate::server::FetchI
         log: Logger { enabled: false },
         stats: Stats::default(),
         version: "test",
+        epub_slots: tokio::sync::Semaphore::new(crate::server::MAX_EPUB_BUILDS),
         cfg,
     }
 }

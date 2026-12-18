@@ -15,6 +15,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
 use crate::config::Config;
 use crate::dashboard::{Stats, card};
+use crate::dom::Dom;
 use crate::epub::{SourceImage, image_ext, render_epub};
 use crate::karakeep::{BookmarkPage, Error, Karakeep};
 use crate::log::{Level, Logger, V};
@@ -24,7 +25,12 @@ use crate::text::{lossy_per_byte, to_valid_utf8};
 use crate::time::Micros;
 use crate::urlenc::{clean_path, query_get, unescape};
 
+/// The largest asset (article HTML or cover image) fetched from Karakeep.
 const MAX_ASSET_BYTES: usize = 32 << 20;
+
+/// How many EPUBs are built at the same time; further requests wait. A build holds the article
+/// and its images in memory, so this bounds the memory a burst of downloads can use.
+pub const MAX_EPUB_BUILDS: usize = 4;
 
 pub type ImageFuture = Pin<Box<dyn Future<Output = Option<SourceImage>> + Send>>;
 pub type FetchImage = Arc<dyn Fn(String) -> ImageFuture + Send + Sync>;
@@ -38,12 +44,14 @@ pub struct App {
     pub log: Logger,
     pub stats: Stats,
     pub version: &'static str,
+    /// [`MAX_EPUB_BUILDS`] permits.
+    pub epub_slots: tokio::sync::Semaphore,
 }
 
-fn response(status: StatusCode, content_type: &str, body: impl Into<Body>) -> Response<Body> {
+fn response(status: StatusCode, content_type: &'static str, body: impl Into<Body>) -> Response<Body> {
     let mut r = Response::new(body.into());
     *r.status_mut() = status;
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap());
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     r
 }
 
@@ -77,7 +85,8 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         return response(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "400 Bad Request");
     };
     let path = lossy_per_byte(&path);
-    let resp = route(&app, &req).await;
+    let mut resp = route(&app, &req).await;
+    resp.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     if path != "/healthz" && path != "/api/dashboard" {
         app.log.log(
             Level::Info,
@@ -107,8 +116,7 @@ async fn route(app: &App, req: &Parts) -> Response<Body> {
     }
     if req.method != Method::GET && req.method != Method::HEAD {
         let r = response(StatusCode::METHOD_NOT_ALLOWED, "text/plain; charset=utf-8", "Method Not Allowed\n");
-        let r = with_header(r, header::ALLOW, "GET, HEAD");
-        return with_header(r, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+        return with_header(r, header::ALLOW, "GET, HEAD");
     }
     let segments: Vec<Vec<u8>> =
         raw[1..].split('/').map(|s| unescape(s.as_bytes(), false).unwrap_or_default()).collect();
@@ -144,9 +152,12 @@ fn has_prefix_fold(s: &[u8], prefix: &str) -> bool {
     s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 
-/// Compares without stopping at the first difference.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+/// Compares two secrets by their SHA-256 digests, without stopping at the first difference: the
+/// time it takes says nothing about the secret, not even its length.
+fn secret_eq(a: &[u8], b: &[u8]) -> bool {
+    let a = ring::digest::digest(&ring::digest::SHA256, a);
+    let b = ring::digest::digest(&ring::digest::SHA256, b);
+    a.as_ref().iter().zip(b.as_ref()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Go's `base64.StdEncoding`: padding required, bits after the last byte ignored.
@@ -176,8 +187,9 @@ fn auth(app: &App, headers: &HeaderMap) -> Option<Response<Body>> {
     let Some(colon) = creds.iter().position(|&c| c == b':') else {
         return Some(challenge("Not authenticated"));
     };
-    let user_ok = constant_time_eq(&creds[..colon], app.cfg.username.as_bytes());
-    let pass_ok = constant_time_eq(&creds[colon + 1..], app.cfg.password.as_bytes());
+    // Both are always compared, so a wrong user name takes as long as a wrong password.
+    let user_ok = secret_eq(&creds[..colon], app.cfg.username.as_bytes());
+    let pass_ok = secret_eq(&creds[colon + 1..], app.cfg.password.as_bytes());
     if !user_ok || !pass_ok {
         return Some(challenge("Unauthorized"));
     }
@@ -258,6 +270,8 @@ async fn epub(app: &App, file: &[u8]) -> Response<Body> {
     if id == b"." || id == b".." {
         return missing();
     }
+    // Held until the response is built. The semaphore is never closed, so acquiring can't fail.
+    let _slot = app.epub_slots.acquire().await;
     let now = (app.now)();
     let item = match app.karakeep.get_bookmark(id, now).await {
         Ok(Some(item)) => item,
@@ -284,21 +298,28 @@ async fn epub(app: &App, file: &[u8]) -> Response<Body> {
     {
         images.push(SourceImage { data, media_type: mt, source: item.image_url.clone() });
     }
-    // Parsing and building the EPUB are CPU work, so they run beside the async threads.
-    let (article_html, urls) = tokio::task::spawn_blocking(move || {
-        let urls = extract_image_urls(&article_html);
-        (article_html, urls)
+    // Parsing and building the EPUB are CPU work, so they run beside the async thread. The HTML
+    // is parsed once, for both the image URLs and the chapter. A panic there (a bug) fails this
+    // request, not the service.
+    let parsed = tokio::task::spawn_blocking(move || {
+        let article = Dom::parse(&article_html);
+        let urls = extract_image_urls(&article);
+        (article, urls)
     })
-    .await
-    .expect("extract_image_urls");
+    .await;
+    let (article, urls) = match parsed {
+        Ok(parsed) => parsed,
+        Err(e) => return internal_error(app, &id_text, &e),
+    };
     // The article's images are fetched concurrently but added in document order.
     let fetched = futures_util::future::join_all(urls.into_iter().map(|u| (app.fetch_image)(u))).await;
     images.extend(fetched.into_iter().flatten());
 
     let version = app.version;
-    let book = tokio::task::spawn_blocking(move || render_epub(&item, &article_html, &images, version, now))
-        .await
-        .expect("render_epub");
+    let book = match tokio::task::spawn_blocking(move || render_epub(&item, &article, &images, version, now)).await {
+        Ok(book) => book,
+        Err(e) => return internal_error(app, &id_text, &e),
+    };
     app.stats.epubs.add((app.now)());
     let r = response(StatusCode::OK, TYPE_EPUB, book);
     with_header(r, header::CONTENT_DISPOSITION, &format!("attachment; filename=\"{}.epub\"", header_safe(id)))
@@ -308,6 +329,12 @@ fn bad_gateway(app: &App, path: &str, err: &Error) -> Response<Body> {
     app.stats.failures.add((app.now)());
     app.log.log(Level::Warn, "Karakeep request failed", &[("path", V::S(path)), ("err", V::S(&err.to_string()))]);
     detail_response(StatusCode::BAD_GATEWAY, "Karakeep API request failed")
+}
+
+fn internal_error(app: &App, bookmark: &str, err: &tokio::task::JoinError) -> Response<Body> {
+    app.stats.failures.add((app.now)());
+    app.log.log(Level::Error, "could not build EPUB", &[("bookmark", V::S(bookmark)), ("err", V::S(&err.to_string()))]);
+    detail_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
 }
 
 /// Replaces characters that are not allowed in a Content-Disposition filename. An invalid
@@ -323,13 +350,12 @@ pub(crate) fn header_safe(id: &[u8]) -> String {
     out
 }
 
-/// Requires DASHBOARD_TOKEN as a bearer token (compared in constant time).
+/// Requires DASHBOARD_TOKEN as a bearer token.
 fn dashboard(app: &App, headers: &HeaderMap) -> Response<Body> {
     let h = header_str(headers, header::AUTHORIZATION);
     let got: &[u8] = if h.len() > 7 && has_prefix_fold(h, "bearer ") { h[7..].trim_ascii() } else { b"" };
-    let sha = |b: &[u8]| ring::digest::digest(&ring::digest::SHA256, b);
     let want = app.cfg.dashboard_token.as_bytes();
-    if want.is_empty() || !constant_time_eq(sha(got).as_ref(), sha(want).as_ref()) {
+    if want.is_empty() || !secret_eq(got, want) {
         let r = detail_response(StatusCode::UNAUTHORIZED, "Unauthorized");
         return with_header(r, header::WWW_AUTHENTICATE, "Bearer realm=\"dashboard\"");
     }

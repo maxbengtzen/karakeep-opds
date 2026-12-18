@@ -14,18 +14,19 @@ use crate::text::{collapse_space, go_lower, py_strip, same_text, xhtml_attr, xml
 
 const MAX_ARTICLE_IMAGES: usize = 5;
 
+/// Elements nested deeper than this (counted from body) are flattened to their text. The passes
+/// over the tree are recursive, and a stack overflow can't be caught: it would stop the service.
+/// Browsers cap the depth of the tree as well (at 512).
+const MAX_DEPTH: usize = 256;
+
 /// `extract_image_urls`: at most five unique http(s) URLs in document order, with srcset as a
 /// fallback when src is missing.
-pub fn extract_image_urls(article_html: &str) -> Vec<String> {
-    if article_html.is_empty() {
-        return vec![];
-    }
-    let dom = Dom::parse(article_html);
+pub fn extract_image_urls(dom: &Dom) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
     let mut stack = vec![Dom::DOCUMENT];
     while let Some(id) = stack.pop() {
-        if is_img(&dom, id) {
-            let u = best_image_source(&dom, id);
+        if is_img(dom, id) {
+            let u = best_image_source(dom, id);
             if (u.starts_with("http://") || u.starts_with("https://")) && !urls.iter().any(|x| x == u) {
                 urls.push(u.to_string());
                 if urls.len() >= MAX_ARTICLE_IMAGES {
@@ -167,22 +168,14 @@ fn is_block_container(tag: &str) -> bool {
 
 /// `_sanitize_article_html`. Returns XHTML (empty if nothing remains) and which image paths in
 /// the EPUB are used. `images` maps an image's source URL to its path in the EPUB.
-pub fn sanitize_article<'a>(
-    article_html: &str,
-    images: &HashMap<&str, &'a str>,
-    title: &str,
-) -> (String, HashSet<&'a str>) {
+pub fn sanitize_article<'a>(dom: &Dom, images: &HashMap<&str, &'a str>, title: &str) -> (String, HashSet<&'a str>) {
     let mut used = HashSet::new();
-    if article_html.is_empty() {
-        return (String::new(), used);
-    }
-    let dom = Dom::parse(article_html);
-    let Some(body) = find_body(&dom, Dom::DOCUMENT) else {
+    let Some(body) = find_body(dom) else {
         return (String::new(), used);
     };
     let mut out = Vec::new();
     for &c in &dom.nodes[body].children {
-        convert(&dom, c, images, &mut used, &mut out);
+        convert(dom, c, 1, images, &mut used, &mut out);
     }
     let out = prune(out, "body");
     let out = wrap_inline(out);
@@ -192,14 +185,37 @@ pub fn sanitize_article<'a>(
     (b.trim().to_string(), used)
 }
 
-fn find_body(dom: &Dom, id: Id) -> Option<Id> {
-    if matches!(&dom.nodes[id].data, Data::Element { name, .. } if &*name.local == "body") {
-        return Some(id);
-    }
-    dom.nodes[id].children.iter().find_map(|&c| find_body(dom, c))
+/// The parser always builds document → html → body (a frameset page has no body).
+fn find_body(dom: &Dom) -> Option<Id> {
+    let child =
+        |parent: Id, tag: &str| dom.nodes[parent].children.iter().copied().find(|&c| dom.html_tag(c) == Some(tag));
+    child(child(Dom::DOCUMENT, "html")?, "body")
 }
 
-fn convert<'a>(dom: &Dom, id: Id, images: &HashMap<&str, &'a str>, used: &mut HashSet<&'a str>, out: &mut Vec<XNode>) {
+/// The text below `id`, without the elements around it, for what is nested deeper than
+/// [`MAX_DEPTH`]. Not recursive.
+fn flatten(dom: &Dom, id: Id, out: &mut Vec<XNode>) {
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        match &dom.nodes[id].data {
+            Data::Text(t) => out.push(XNode::text(t.clone())),
+            Data::Element { .. } if dom.html_tag(id).is_none_or(|tag| DROP_TAGS.contains(&tag)) => {}
+            _ => stack.extend(dom.nodes[id].children.iter().rev()),
+        }
+    }
+}
+
+fn convert<'a>(
+    dom: &Dom,
+    id: Id,
+    depth: usize,
+    images: &HashMap<&str, &'a str>,
+    used: &mut HashSet<&'a str>,
+    out: &mut Vec<XNode>,
+) {
+    if depth > MAX_DEPTH {
+        return flatten(dom, id, out);
+    }
     let tag = match &dom.nodes[id].data {
         Data::Text(t) => {
             out.push(XNode::text(t.clone()));
@@ -214,7 +230,7 @@ fn convert<'a>(dom: &Dom, id: Id, images: &HashMap<&str, &'a str>, used: &mut Ha
     let children = |used: &mut HashSet<&'a str>| {
         let mut cs = Vec::new();
         for &c in &dom.nodes[id].children {
-            convert(dom, c, images, used, &mut cs);
+            convert(dom, c, depth + 1, images, used, &mut cs);
         }
         cs
     };
@@ -456,7 +472,7 @@ mod tests {
 <noscript><img src="https://a/ns.png"></noscript><img srcset="https://a/s.gif 10w, https://a/l.gif 99w">
 <img src="http://a/3.jpg"><img src="https://a/4.jpg"><img src="https://a/5.jpg">"#;
         assert_eq!(
-            extract_image_urls(h),
+            extract_image_urls(&Dom::parse(h)),
             ["https://a/1.png", "https://a/ns.png", "https://a/l.gif", "http://a/3.jpg", "https://a/4.jpg"]
         );
     }
@@ -465,13 +481,15 @@ mod tests {
     fn sanitize() {
         let images = HashMap::from([("https://a/x.png", "images/image-1.png")]);
         let (got, used) = sanitize_article(
-            r#"<html><head><title>Do not leak</title></head><body>
+            &Dom::parse(
+                r#"<html><head><title>Do not leak</title></head><body>
 <h1> The Title </h1><p>the title</p>
 <div>Loose <span>text</span></div>
 <p><a href="javascript:alert(1)">dangerous</a> <a href="mailto:a@b">mail</a> <a href="/rel">relative</a></p>
 <noscript><img src="https://a/x.png" alt="ns"></noscript>
 <p onclick="x" style="color:red">attributes</p><form><input value="gone"></form>
 <p></p><p>   </p><strong></strong></body></html>"#,
+            ),
             &images,
             "The Title",
         );
@@ -480,5 +498,23 @@ mod tests {
             "<p>Loose text</p>\n<p>dangerous <a href=\"mailto:a@b\">mail</a> relative</p>\n<p><img src=\"images/image-1.png\" alt=\"ns\"/></p>\n<p>attributes</p>"
         );
         assert!(used.contains("images/image-1.png"));
+    }
+
+    /// Nesting deeper than MAX_DEPTH (but within the parser's limit) keeps its text, and
+    /// nesting without end doesn't overflow the stack: the service would stop.
+    #[test]
+    fn deep_nesting() {
+        for open in ["<div>", "<blockquote>", "<b>", "<ul><li>"] {
+            let html = format!("{}deep text", open.repeat(MAX_DEPTH + 100));
+            let (got, _) = sanitize_article(&Dom::parse(&html), &HashMap::new(), "title");
+            assert!(got.contains("deep text"), "{open}: {}", &got[..got.len().min(200)]);
+
+            let deep = open.repeat(100_000);
+            let dom = Dom::parse(&format!("<p>kept</p>{deep}"));
+            assert!(sanitize_article(&dom, &HashMap::new(), "title").0.contains("<p>kept</p>"), "{open}");
+            let dom = Dom::parse(&format!("<head><template>{deep}</template></head>lost"));
+            assert_eq!(sanitize_article(&dom, &HashMap::new(), "title").0, "", "{open}");
+            assert!(extract_image_urls(&dom).is_empty());
+        }
     }
 }

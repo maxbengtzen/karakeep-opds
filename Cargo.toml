@@ -11,9 +11,9 @@ license = "GPL-3.0-or-later"
 [dependencies]
 # The HTTP server (one handler that routes by itself, like Go's ServeMux did).
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
-# Fetching the article's images concurrently.
 # Basic authentication (Go's base64.StdEncoding); already a dependency of hyper-util.
 base64 = "0.23"
+# Fetching the article's images concurrently.
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # The HTML5 parser for the article HTML (the same algorithm as golang.org/x/net/html).
 html5ever = "0.40.1"
@@ -40,9 +40,8 @@ tokio = { version = "1.54.1", features = ["test-util", "rt-multi-thread"] }
 
 [profile.release]
 codegen-units = 1
-lto = "thin"
+lto = "fat"
 strip = true
-panic = "abort"
 
 [lints.rust]
 unsafe_code = "forbid"
