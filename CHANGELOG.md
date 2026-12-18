@@ -18,6 +18,7 @@ All changes noticeable to whoever runs the service. The format follows
 - `OPDS_USERNAME` with a `:` is rejected at startup (such a user could never log in).
 - Every response has `X-Content-Type-Options: nosniff`.
 - rustls 0.23.49, tokio 1.54.2, zip 9.10.0 and other dependency updates.
+- The README has a quick start, advice for exposing the service and a troubleshooting table.
 
 ### Security
 
