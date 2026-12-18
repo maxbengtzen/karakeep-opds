@@ -40,8 +40,10 @@ MB of memory. See [`testdata/README.md`](testdata/README.md) for the few intenti
 4. In the reader, add an OPDS catalog with the URL `http://<host>:8000/opds` and the user name and
    password from step 2. Readers that speak OPDS 2 can use `/opds2` instead.
 
-The image is built for `linux/amd64`. It runs as user 1000:1000 with a read-only file system,
-writes nothing to disk and needs no volume. Docker's health check is built in.
+The image is built for `linux/amd64` and `linux/arm64` (for example a Raspberry Pi 3 or later with
+a 64-bit OS, or an Apple silicon Mac); Docker picks the right one. It runs as user 1000:1000 with a
+read-only file system, writes nothing to disk and needs no volume. Docker's health check is built
+in.
 
 ## Endpoints
 
@@ -106,6 +108,8 @@ own Basic authentication. In that case:
   URL, so the links in the feeds point there.
 - Use a long random password. There is no limit on login attempts in the service itself; add one
   in the proxy if you want it.
+- Connections that don't send a complete request within 30 seconds, or sit idle that long, are
+  closed, and no connection stays open longer than ten minutes.
 - Leave `DASHBOARD_TOKEN` unset unless you use the dashboard card.
 
 Images in articles are fetched from the internet when an EPUB is built. Only public addresses are

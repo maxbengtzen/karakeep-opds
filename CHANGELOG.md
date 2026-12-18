@@ -7,6 +7,11 @@ All changes noticeable to whoever runs the service. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The image is also built for `linux/arm64` (Raspberry Pi 3 and later with a 64-bit OS, Apple
+  silicon, Arm servers). The same tag works on both; Docker picks the right platform.
+
 ### Changed
 
 - The article is parsed once instead of twice when an EPUB is built, and only the attributes that
