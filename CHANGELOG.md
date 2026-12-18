@@ -17,6 +17,9 @@ All changes noticeable to whoever runs the service. The format follows
   the service.
 - `OPDS_USERNAME` with a `:` is rejected at startup (such a user could never log in).
 - Every response has `X-Content-Type-Options: nosniff`.
+- Connections are closed when the headers of a request haven't arrived within 30 seconds, after 30
+  seconds idle, and after ten minutes in all. At shutdown, requests in progress get ten seconds to
+  finish (as before).
 - rustls 0.23.49, tokio 1.54.2, zip 9.10.0 and other dependency updates.
 - The README has a quick start, advice for exposing the service and a troubleshooting table.
 
@@ -26,6 +29,7 @@ All changes noticeable to whoever runs the service. The format follows
   for minutes. Parsing now stops at 512 levels, like browsers do, and what follows is left out.
 - A page with a very long run of misplaced elements in a table could keep the service busy for a
   long time.
+- A client could hold connections open forever by never finishing its request.
 - Image fetching also refuses a few more reserved address ranges (deprecated IPv4-compatible and
   site-local IPv6 addresses, 6to4 relays, documentation and segment-routing ranges).
 - Comparing the login no longer reveals the length of the user name or password through timing.
